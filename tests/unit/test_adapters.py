@@ -153,12 +153,19 @@ def test_postgres_tier_issues_scoped_statements():
     tier = PostgresTier(conn, "long_term")
     tier.put(_pg_item())
     assert "INSERT INTO memory_long_term" in conn.sql[-1][0]
-    assert tier.get("tenant-a", "alice", "i1") == {"id": "i1"}
-    assert tier.scan("tenant-a", "alice") == [{"id": "i1"}]
+    assert tier.get("tenant-a", "alice", "i1") == {"id": "i1", "tier": "long_term"}
+    assert tier.scan("tenant-a", "alice") == [{"id": "i1", "tier": "long_term"}]
     assert "tenant_id = %s AND user_id = %s" in conn.sql[-1][0]
     assert tier.delete("tenant-a", "alice", "i1") is True
     assert tier.delete_user("tenant-a", "alice") == 1
     assert tier.delete_expired(NOW) == 1
+
+
+def test_postgres_rows_carry_their_tier_so_recall_can_read_them():
+    # Regression: recall reads item["tier"]; a row from memory_* has no tier column.
+    conn = FakeConn(rows=[{"id": "i9", "content": "budget note", "kind": "fact"}])
+    rows = PostgresTier(conn, "short_term").scan("tenant-a", "alice")
+    assert rows[0]["tier"] == "short_term"
 
 
 def test_postgres_tier_rejects_unknown_tier():

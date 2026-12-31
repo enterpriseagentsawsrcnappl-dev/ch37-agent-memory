@@ -1,5 +1,5 @@
-# Local stack: the API plus PostgreSQL 16 with pgvector.
-# Run: docker compose up --build   then open http://localhost:19037/docs
+# Local stack: the API, PostgreSQL 16 with pgvector, and the React UI.
+# Run: docker compose up --build   then open http://localhost:18037 (UI) or http://localhost:19037/docs (Swagger)
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -22,3 +22,19 @@ services:
       postgres:
         condition: service_healthy
     ports: ["19037:8000"]
+
+  ui:
+    build: ./ui
+    image: ch37-agent-memory-ui:local
+    environment:
+      API_PROXY_TARGET: http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy
+    ports: ["18037:18037"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:18037/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5

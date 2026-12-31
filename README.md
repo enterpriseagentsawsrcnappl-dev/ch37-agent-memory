@@ -46,20 +46,23 @@ Items are never returned as instructions: every recalled item carries `trusted: 
 
 ## Run
 
-Unit tests (no Docker, no AWS credentials, no network):
-
-```
-python -m venv .venv && . .venv/bin/activate
-pip install -e ".[test]"
-python -m pytest -q tests/unit --cov=app --cov-report=term
-```
-
-Compose stack (API on port 19037, PostgreSQL with pgvector on 25037):
+### Docker Compose (API, PostgreSQL and UI)
 
 ```
 docker compose up --build
-curl http://localhost:19037/health/live
-open http://localhost:19037/docs
+```
+
+| Service | URL | Notes |
+|---|---|---|
+| UI (React) | http://localhost:18037 | Overview, API reference, Knowledge Base, Check My Understanding |
+| API and Swagger | http://localhost:19037/docs | OpenAPI at `/openapi.json` |
+| PostgreSQL (pgvector image) | localhost:25037 | Tables `memory_short_term`, `memory_long_term`, `memory_episodic`, `memory_retention` |
+
+Check the stack:
+
+```
+curl -s http://localhost:19037/health/live        # {"status":"ok"}
+curl -s http://localhost:18037/                   # 200, the UI
 ```
 
 Gateway headers are required on every `/v1` call:
@@ -71,7 +74,44 @@ curl -s -X POST http://localhost:19037/v1/memory/items \
 # -> content comes back as "Mail me at [REDACTED_EMAIL], [REDACTED_ID]"
 ```
 
-Ports: API `19037`, Postgres (pgvector) `25037`. The demo database password is local-only and is not a credential.
+Ports: UI `18037`, API `19037`, Postgres (pgvector) `25037`. The demo database password is local-only and is not a credential. The `api` service must be healthy before the `ui` service starts; the UI reaches the API at `http://api:8000` inside compose.
+
+### Unit tests (no Docker, no AWS credentials, no network)
+
+Python (from the project folder):
+
+```
+python -m venv .venv && . .venv/bin/activate
+pip install -e ".[test]"
+python -m pytest -q tests/unit --cov=app --cov-report=term
+```
+
+UI (from `ui/`):
+
+```
+npm ci
+npm test          # vitest with coverage gate
+npm run build     # type-check and production build
+```
+
+## UI
+
+The React UI is in `ui/` (Vite, React 18, TypeScript, React Router). It is a Vite app on port `18037`. The dev server and the preview server forward `/v1`, `/health`, `/openapi.json` and `/docs` to the API (`API_PROXY_TARGET`, default `http://localhost:19037`).
+
+To run it without compose: start the API (`uvicorn app.main:app --port 19037` with `MEMORY_MODEL_PROVIDER=offline`), then `cd ui && npm ci && npm run dev` and open http://localhost:18037.
+
+Left menu, in order:
+
+- **Overview**: status cards from `/health/ready`, an animated flow diagram (write path: caller, API, redact, tier store; read path: recall, size budget, untrusted items), and two panels. "Write a memory item" saves text with `POST /v1/memory/items` and shows the typed text next to the stored text, with each redaction token highlighted. "Recall by query" calls `POST /v1/memory/recall` and shows the ranked items, the budget bar and the `trusted: false` label. Both panels send the tenant and user as `X-Tenant-Id` and `X-User-Id` headers, which can be edited on the page.
+- **API reference**: renders every operation from `/openapi.json` (method, path, summary, tags, request and response models), with a filter and a link to Swagger UI at `/docs`.
+- **Knowledge Base**:
+  - **Term glossary**: 19 terms, each with a definition and the file and symbol where it lives.
+  - **About this Project**: purpose, the PRD link, what is implemented, the README "Not exercised" list, and the PRD acceptance criteria with a status each.
+  - **Tools & Frameworks**: each tool with its pinned version, role and source file.
+  - **Code explainer**: tabs for the file layout, the write and recall request flows, and code excerpts copied from the real files.
+- **Check My Understanding** (bottom of the left menu): 8 multiple-choice questions, four options each, one correct answer and an explanation.
+
+The UI uses no external images, fonts or CDNs. Its animations respect `prefers-reduced-motion`.
 
 ## Endpoints
 
@@ -105,8 +145,8 @@ Run over stdio with `python -m app.mcp_server`. The MCP host passes `tenant_id` 
 
 Measured in this pass (offline, `tests/unit`):
 
-- **87 passed, 0 failed.**
-- **Line coverage 97%** of `app/` (589 statements, 18 missed). The misses are the app startup body (`lifespan` in `app/main.py`, which the tests replace with direct state setup), the MCP server's lazy start-up path and stdio entry point, one invalid-user-id branch, and one DynamoDB branch. The PostgreSQL tier and policy code are exercised against a fake connection, not a live database.
+- **88 passed, 0 failed.**
+- **Line coverage 97%** of `app/` (593 statements, 18 missed). The misses are the app startup body (`lifespan` in `app/main.py`, which the tests replace with direct state setup), the MCP server's lazy start-up path and stdio entry point, one invalid-user-id branch, and one DynamoDB branch. The PostgreSQL tier and policy code are exercised against a fake connection, not a live database.
 
 Test files:
 
@@ -116,8 +156,17 @@ Test files:
 - `test_agent.py`: remember path, answer from memory, no-memory path, episodic summary without raw transcript.
 - `test_api.py`: status codes, validation, 401/400/403/404/422/503 envelopes, idempotency over HTTP, OpenAPI coverage, Swagger, request log without user ids.
 - `test_mcp.py`: tool list, write then recall through the bound backends.
-- `test_adapters.py`: DynamoDB, S3, PostgreSQL and Bedrock branches run against fakes.
+- `test_adapters.py`: DynamoDB, S3, PostgreSQL and Bedrock branches run against fakes. A regression test covers the PostgreSQL rows, which now carry their tier so recall can read them (found by the compose check).
 - `test_seed.py`: seed is idempotent and redacted.
+
+UI tests (`ui/`, vitest, offline, no backend):
+
+- **60 passed, 0 failed** in 9 test files. `npm run build` passes (type-check and production build).
+- **Line coverage 99.1%** of `ui/src` (statements 99.1%, branches 90.2%, functions 85.9%; the gate is 85% lines, 75% branches, 85% functions).
+- `content/content.test.ts`: 19 glossary terms with a definition and a location, 8 questions with four options and one correct index, every code excerpt copied verbatim from its file, and the README "Not exercised" list.
+- `pages/ApiReferencePage.test.tsx`: renders all 11 operations from `ui/src/test/fixtures/openapi.json` (copied from the running API's `/openapi.json`) and checks that every route decorator in `app/main.py` is documented.
+- `pages/OverviewPage.test.tsx`: write shows the redacted text, scope goes in headers, recall marks items untrusted, failed writes are reported.
+- `App.test.tsx`: the left menu order and that every menu item renders its page.
 
 ### PRD acceptance criteria
 
@@ -135,7 +184,7 @@ Test files:
 - **S3 archive expiry.** Archived episodic objects expire through an S3 lifecycle rule, which is infrastructure code and is not part of this project.
 - **Least-privilege IAM, KMS key policy, infrastructure as code, dashboards and the runbook** (PRD week 3) are not in this project.
 - **Traces and metrics.** The project writes one structured log line per request (method, route template, status, duration). No OpenTelemetry exporter is configured.
-- **Live compose run.** Docker is not running on the machine used for this pass, so `docker compose up` was not run. `docker compose config` was checked.
+- **Live compose run.** The compose stack (api, postgres and ui) was started and checked with HTTP calls (see Screenshots). Nothing is deployed to AWS, and the stack is not run under load or in CI.
 - **Integration with other platform components** (PRD week 2) is not part of this project.
 - **Free-text personal data.** Redaction is pattern-based. It does not catch names, addresses, obfuscated emails such as "jane at example dot com", or identifiers in formats outside the test set.
 
@@ -148,7 +197,7 @@ Test files:
 
 ## Docker check
 
-`docker compose config` was checked to parse the compose file. The stack was not started: Docker is not running on this machine. To verify: `docker compose up --build`, then the `curl` commands in "Run" above.
+`docker compose config` parses the file. `docker compose up --build` was run for the three services. Health checks: API `GET /health/live` returns 200, `GET /health/ready` reports `store: postgres`, and the UI `GET /` returns 200 and is `healthy` in compose. Recall through the UI proxy (`POST /v1/memory/recall`) returns the seeded item, redacted.
 
 ## Check My Understanding
 
@@ -175,3 +224,18 @@ Test files:
 
 8. **What does a removal request delete, and what does it leave alone?**
    `remove_user_memory` deletes every tier for that tenant and user, plus the episodic archive copies. It leaves other users and other tenants with the same user id untouched. The test `test_removal_request_deletes_all_of_one_users_memory_in_every_tier` checks both.
+
+## Screenshots
+
+Captured from the running compose stack (`docker compose up --build`), in `docs/screenshots/`.
+
+| Page | Screenshot |
+|---|---|
+| Overview: status cards, animated flow, write and recall | ![Overview](docs/screenshots/ui-overview.png) |
+| Overview after a save: typed text next to the redacted stored text, and recall | ![Write, redact and recall](docs/screenshots/ui-write-redact-recall.png) |
+| API reference: every operation from `/openapi.json` | ![API reference](docs/screenshots/ui-api-reference.png) |
+| Knowledge Base: Term glossary | ![Term glossary](docs/screenshots/ui-knowledge-glossary.png) |
+| Knowledge Base: About this Project | ![About this Project](docs/screenshots/ui-about-project.png) |
+| Knowledge Base: Code explainer | ![Code explainer](docs/screenshots/ui-code-explainer.png) |
+| Check My Understanding | ![Check My Understanding](docs/screenshots/ui-check-my-understanding.png) |
+| Swagger UI (`/docs`) | ![Swagger UI](docs/screenshots/swagger.png) |

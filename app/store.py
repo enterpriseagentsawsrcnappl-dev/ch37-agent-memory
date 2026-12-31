@@ -147,16 +147,22 @@ class PostgresTier:
         return dict(item)
 
     def get(self, tenant_id: str, user_id: str, item_id: str) -> dict[str, Any] | None:
-        return self._conn.execute(
+        row = self._conn.execute(
             f"SELECT * FROM {self._table} WHERE tenant_id = %s AND user_id = %s AND id = %s",
             (tenant_id, user_id, item_id),
         ).fetchone()
+        return self._with_tier(row) if row else None
 
     def scan(self, tenant_id: str, user_id: str) -> list[dict[str, Any]]:
-        return self._conn.execute(
+        rows = self._conn.execute(
             f"SELECT * FROM {self._table} WHERE tenant_id = %s AND user_id = %s ORDER BY created_at, id",
             (tenant_id, user_id),
         ).fetchall()
+        return [self._with_tier(r) for r in rows]
+
+    def _with_tier(self, row: dict[str, Any]) -> dict[str, Any]:
+        # The table is the tier, so rows do not store a tier column; add it back for callers.
+        return {**row, "tier": self.tier}
 
     def delete(self, tenant_id: str, user_id: str, item_id: str) -> bool:
         cur = self._conn.execute(
